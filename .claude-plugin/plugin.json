@@ -1,0 +1,49 @@
+{
+  "name": "atlas-runner",
+  "displayName": "Atlas Runner",
+  "version": "0.1.0",
+  "description": "Universal headless runtime for any Claude prompt, chain, or plan. Eight log layers, live TUI, session resume, declarative chain gates.",
+  "author": {
+    "name": "Nick Krzemienski",
+    "email": "krzemienski@gmail.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/krzemienski/atlas-runner",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/krzemienski/atlas-runner.git"
+  },
+  "keywords": [
+    "headless",
+    "prompt-runner",
+    "claude-code",
+    "chain",
+    "tui"
+  ],
+  "commands": [
+    {
+      "name": "run",
+      "description": "Run a single prompt or chain spec headlessly with live TUI and 8 log layers.",
+      "command": "atlas-runner",
+      "args": ["${promptFile}"]
+    },
+    {
+      "name": "chain",
+      "description": "Execute a YAML chain spec — sequential prompts with declarative gates between steps.",
+      "command": "atlas-runner",
+      "args": ["chain", "${chainSpec}"]
+    },
+    {
+      "name": "resume",
+      "description": "Resume a previously interrupted run by session id.",
+      "command": "atlas-runner",
+      "args": ["--resume", "${sessionId}"]
+    }
+  ],
+  "skills": [],
+  "hooks": [],
+  "compatibility": {
+    "claude-code": ">=2.0.0",
+    "python": ">=3.10"
+  }
+}

@@ -1,0 +1,18 @@
+# single-shot.yaml — the minimal Atlas Runner chain spec.
+#
+# One step, no gates, no adapter override. Demonstrates the smallest valid
+# chain. Runs the prompt at `path/to/prompt.md` against `claude -p` with
+# Atlas Runner's default flags (opus, 250 turns, acceptEdits permission mode).
+#
+# Run with:
+#     atlas-runner chain examples/chain-spec/single-shot.yaml
+#
+# Spec dialect reference: docs/chain-spec.md
+
+version: 1
+name: single-shot-example
+description: Smallest valid chain — one step, no gates.
+
+steps:
+  - name: lone-prompt
+    prompt_file: ./path/to/prompt.md

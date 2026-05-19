@@ -1,0 +1,43 @@
+# with-conditional-gate.yaml — mixed gate types.
+#
+# Demonstrates all four v1.0 gate types in one chain:
+#   - file_exists           — next step proceeds only if a file was created
+#   - file_does_not_match   — next step proceeds if the file doesn't contain a pattern
+#   - exit_code_zero        — next step proceeds only on exit 0
+#   - summary_field_equals  — next step proceeds if SUMMARY.json field matches
+#
+# Run with:
+#     atlas-runner chain examples/chain-spec/with-conditional-gate.yaml
+#
+# Spec dialect reference: docs/chain-spec.md
+
+version: 1
+name: gate-showcase
+description: Demonstrates the four v1.0 gate types.
+
+steps:
+  - name: produce-artifact
+    prompt_file: ./prompts/produce-artifact.md
+    gate:
+      type: file_exists
+      path: ./out/artifact.json
+
+  - name: lint-artifact
+    prompt_file: ./prompts/lint-artifact.md
+    gate:
+      type: exit_code_zero
+
+  - name: validate-artifact
+    prompt_file: ./prompts/validate-artifact.md
+    gate:
+      type: file_does_not_match
+      path: ./.prompts/validate-artifact/SUMMARY.md
+      pattern: "FAIL"
+
+  - name: ship-artifact
+    prompt_file: ./prompts/ship-artifact.md
+    gate:
+      type: summary_field_equals
+      path: ./.prompts/ship-artifact/SUMMARY.json
+      field_name: status
+      expected: SHIPPED

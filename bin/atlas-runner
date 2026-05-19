@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# atlas-runner — Atlas Runner CLI · generic headless driver for `claude -p` runs.
+#
+# Pipes stream-json output through claude_viz.py for a live dashboard while
+# fanning out 8 log layers (raw, jsonl, events, tools, agents, tokens, errors,
+# debug) and capturing the session_id for one-command resume on failure.
+#
+# Universal headless runtime for any Claude prompt, chain, or plan. Pass a
+# prompt file via PROMPT_FILE or pipe a prompt via stdin.
+#
+# Usage:
+#   PROMPT_FILE=path/to/prompt.md atlas-runner
+#   echo "your prompt" | PROMPT_FILE=- atlas-runner
+#   PROMPT_FILE=p.md MODEL=claude-opus-4-7 MAX_TURNS=400 atlas-runner
+#
+# Resume:
+#   claude --resume "$(cat logs/<run-id>.session)"
+#   or:
+#   RESUME_ID=$(cat logs/<run-id>.session) atlas-runner
+#
+# Env vars (all optional unless noted):
+#   PROJECT_DIR      working dir (default: $PWD)
+#   PROMPT_FILE      REQUIRED — path to prompt file, or "-" for stdin
+#   MODEL            (default: claude-opus-4-7)
+#   MAX_TURNS        (default: 250)
+#   PERMISSION_MODE  acceptEdits | bypassPermissions | default | plan
+#                    (default: acceptEdits)
+#   RUN_ID           slug for log filenames (default: run-YYYYMMDD-HHMMSS)
+#   RUN_LABEL        human label appended to RUN_ID (default: empty)
+#   LOG_DIR          (default: $PROJECT_DIR/logs)
+#   VIZ              path to claude_viz.py (default: ../scripts/claude_viz.py relative to bin/)
+#   MCP_TIMEOUT      ms (default: 600000 = 10 min — long for Playwright/simctl)
+#   ADD_DIRS         space-separated extra --add-dir paths (default: empty)
+#   RESUME_ID        if set, passes --resume <RESUME_ID> instead of -p
+#   NO_TUI           if 1, skips TUI (logs only)
+#   QUIET_MAC        if 1, skips osascript notification + `say`
+#
+# Requires: claude (CLI), python3, rich (`pip3 install --user rich`),
+# jq, tee, grep, sed.
+
+set -euo pipefail
+
+# --- config ---
+PROJECT_DIR="${PROJECT_DIR:-$PWD}"
+PROMPT_FILE="${PROMPT_FILE:-}"
+MODEL="${MODEL:-claude-opus-4-7}"
+MAX_TURNS="${MAX_TURNS:-250}"
+PERMISSION_MODE="${PERMISSION_MODE:-acceptEdits}"
+RUN_LABEL="${RUN_LABEL:-}"
+RUN_ID="${RUN_ID:-run-$(date +%Y%m%d-%H%M%S)${RUN_LABEL:+-$RUN_LABEL}}"
+LOG_DIR="${LOG_DIR:-$PROJECT_DIR/logs}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Atlas Runner layout: bin/atlas-runner + scripts/claude_viz.py
+# Override VIZ if the visualizer lives elsewhere (custom install, pypi package layout).
+VIZ="${VIZ:-$SCRIPT_DIR/../scripts/claude_viz.py}"
+ADD_DIRS="${ADD_DIRS:-}"
+RESUME_ID="${RESUME_ID:-}"
+NO_TUI="${NO_TUI:-0}"
+QUIET_MAC="${QUIET_MAC:-0}"
+
+# --- preflight ---
+if [[ -z "$PROMPT_FILE" && -z "$RESUME_ID" ]]; then
+  echo "ERROR: set PROMPT_FILE=<path> or PROMPT_FILE=- (stdin) or RESUME_ID=<session-id>" >&2
+  exit 2
+fi
+
+if ! command -v claude >/dev/null 2>&1; then
+  echo "ERROR: claude CLI not found in PATH" >&2
+  exit 2
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "ERROR: jq not found in PATH" >&2
+  exit 2
+fi
+
+if [[ ! -f "$VIZ" ]]; then
+  echo "ERROR: claude_viz.py not found at $VIZ" >&2
+  exit 2
+fi
+
+cd "$PROJECT_DIR"
+mkdir -p "$LOG_DIR"
+
+# --- log paths ---
+RAW="$LOG_DIR/$RUN_ID.raw.log"            # everything claude emits, including --debug noise
+JSONL="$LOG_DIR/$RUN_ID.jsonl"            # filtered to JSON lines only
+EVENTS="$LOG_DIR/$RUN_ID.events.jsonl"    # written by viz: normalized event timeline
+TOOLS="$LOG_DIR/$RUN_ID.tools.csv"        # written by viz: tool_call timestamp,name,duration_ms,input_preview
+AGENTS="$LOG_DIR/$RUN_ID.agents.jsonl"    # written by viz: subagent spawn/result/completion
+TOKENS="$LOG_DIR/$RUN_ID.tokens.csv"      # written by viz: per-message usage
+ERRORS="$LOG_DIR/$RUN_ID.errors.log"      # written by viz: anything that looks like an error
+SUMMARY="$LOG_DIR/$RUN_ID.summary.json"   # written by viz at EOF: full run summary
+SESSION="$LOG_DIR/$RUN_ID.session"        # session_id from system.init
+DEBUG="$LOG_DIR/$RUN_ID.debug.log"        # claude --debug output (everything stderr)
+
+# Don't let long MCP tools (Playwright, simctl, repomix on big repos) timeout
+export MCP_TIMEOUT="${MCP_TIMEOUT:-600000}"
+
+# --- resume hint on Ctrl-C ---
+trap '
+  echo
+  echo "interrupted. resume with:"
+  if [[ -s "$SESSION" ]]; then
+    echo "    claude --resume $(cat "$SESSION")"
+  else
+    echo "    claude --resume <session-id-not-yet-captured>"
+  fi
+  echo "logs at: $LOG_DIR/$RUN_ID.*"
+' INT TERM
+
+# --- build claude args ---
+CLAUDE_ARGS=(
+  --model "$MODEL"
+  --permission-mode "$PERMISSION_MODE"
+  --max-turns "$MAX_TURNS"
+  --add-dir "$PROJECT_DIR"
+  --output-format stream-json
+  --include-partial-messages
+  --verbose
+  --debug
+)
+
+# Optional extra --add-dir entries
+if [[ -n "$ADD_DIRS" ]]; then
+  for d in $ADD_DIRS; do
+    CLAUDE_ARGS+=(--add-dir "$d")
+  done
+fi
+
+# Resume mode vs new run
+if [[ -n "$RESUME_ID" ]]; then
+  CLAUDE_ARGS+=(--resume "$RESUME_ID")
+  PROMPT_PAYLOAD=""
+else
+  if [[ "$PROMPT_FILE" == "-" ]]; then
+    PROMPT_PAYLOAD="$(cat -)"
+  else
+    if [[ ! -f "$PROMPT_FILE" ]]; then
+      echo "ERROR: prompt file not found: $PROMPT_FILE" >&2
+      exit 2
+    fi
+    PROMPT_PAYLOAD="$(cat "$PROMPT_FILE")"
+  fi
+  CLAUDE_ARGS+=(-p "$PROMPT_PAYLOAD")
+fi
+
+# Build viz args
+VIZ_ARGS=(
+  --max-turns "$MAX_TURNS"
+  --log-dir "$LOG_DIR"
+  --run-id "$RUN_ID"
+)
+if [[ "$NO_TUI" == "1" ]]; then
+  VIZ_ARGS+=(--no-tui)
+fi
+
+# --- banner ---
+echo "=== atlas-runner ==="
+echo "  project:  $PROJECT_DIR"
+echo "  model:    $MODEL"
+echo "  turns:    $MAX_TURNS"
+echo "  perm:     $PERMISSION_MODE"
+echo "  run-id:   $RUN_ID"
+echo "  log-dir:  $LOG_DIR"
+echo "  prompt:   ${PROMPT_FILE:-(resume $RESUME_ID)}"
+echo "  viz:      $VIZ"
+echo "  mcp-tmo:  ${MCP_TIMEOUT}ms"
+echo "  resume:   ${RESUME_ID:-(new session)}"
+echo
+echo "  raw:      $RAW"
+echo "  jsonl:    $JSONL"
+echo "  events:   $EVENTS"
+echo "  tools:    $TOOLS"
+echo "  agents:   $AGENTS"
+echo "  tokens:   $TOKENS"
+echo "  errors:   $ERRORS"
+echo "  summary:  $SUMMARY"
+echo "  session:  $SESSION"
+echo "  debug:    $DEBUG"
+echo
+
+# --- run pipeline ---
+# Layers:
+#   1. claude stdout → tee RAW (everything emitted on stdout)
+#   2. claude stderr → tee DEBUG (claude --debug output, separate from json stream)
+#   3. RAW → grep JSON-only → tee JSONL (clean audit trail)
+#   4. JSONL → fanout: jq extracts session_id → SESSION; remainder → claude_viz.py
+# claude_viz.py owns EVENTS/TOOLS/AGENTS/TOKENS/ERRORS/SUMMARY writes.
+
+claude "${CLAUDE_ARGS[@]}" 2> >(tee "$DEBUG" >&2) \
+  | tee "$RAW" \
+  | grep --line-buffered -E '^\{' \
+  | tee "$JSONL" \
+  | tee >(jq -r --unbuffered '
+      select(.type=="system" and .subtype=="init") | .session_id
+    ' > "$SESSION" 2>/dev/null) \
+  | python3 "$VIZ" "${VIZ_ARGS[@]}"
+
+EXIT=${PIPESTATUS[0]}
+
+# --- post-run ---
+echo
+echo "=== run artifacts ==="
+echo "  raw:      $RAW              ($(wc -c < "$RAW" 2>/dev/null || echo 0) bytes)"
+echo "  jsonl:    $JSONL            ($(wc -l < "$JSONL" 2>/dev/null || echo 0) lines)"
+echo "  events:   $EVENTS           ($(wc -l < "$EVENTS" 2>/dev/null || echo 0) lines)"
+echo "  tools:    $TOOLS            ($(wc -l < "$TOOLS" 2>/dev/null || echo 0) lines)"
+echo "  agents:   $AGENTS           ($(wc -l < "$AGENTS" 2>/dev/null || echo 0) lines)"
+echo "  tokens:   $TOKENS           ($(wc -l < "$TOKENS" 2>/dev/null || echo 0) lines)"
+echo "  errors:   $ERRORS           ($(wc -l < "$ERRORS" 2>/dev/null || echo 0) lines)"
+echo "  summary:  $SUMMARY"
+echo "  session:  $(cat "$SESSION" 2>/dev/null || echo '(not captured)')"
+echo "  exit:     $EXIT"
+
+# --- mac niceties ---
+if [[ "$QUIET_MAC" != "1" && "$OSTYPE" == "darwin"* ]]; then
+  osascript -e "display notification \"Exit $EXIT — $RUN_ID\" with title \"atlas-runner\"" 2>/dev/null || true
+  if [[ "$EXIT" == "0" ]]; then
+    say "Run complete" 2>/dev/null || true
+  else
+    say "Run exited with code $EXIT" 2>/dev/null || true
+  fi
+fi
+
+# --- resume hint always at the bottom ---
+if [[ -s "$SESSION" ]]; then
+  echo
+  echo "to resume this session:"
+  echo "    RESUME_ID=$(cat "$SESSION") $SCRIPT_DIR/atlas-runner"
+  echo "or directly:"
+  echo "    claude --resume $(cat "$SESSION")"
+fi
+
+exit "$EXIT"

@@ -1,0 +1,35 @@
+{
+  "name": "atlas-runner",
+  "displayName": "Atlas Runner",
+  "version": "0.1.0",
+  "tagline": "Universal headless runtime for any Claude prompt, chain, or plan.",
+  "description": "Atlas Runner is the runtime layer for headless Claude work. Point it at a prompt file or a YAML chain spec — it runs `claude -p` with the right flags, captures stream-json into 8 structured log layers, shows a live TUI, and gates between chained prompts. Two surfaces share one core: a bash CLI for shell workflows, a Python package for Claude Agent SDK composition.",
+  "author": {
+    "name": "Nick Krzemienski",
+    "url": "https://withagents.dev/about"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/krzemienski/atlas-runner",
+  "repository": "https://github.com/krzemienski/atlas-runner",
+  "categories": [
+    "automation",
+    "developer-tools",
+    "infrastructure"
+  ],
+  "tags": [
+    "headless",
+    "prompt-runner",
+    "claude-code",
+    "chain",
+    "dag",
+    "tui",
+    "agent-sdk"
+  ],
+  "screenshots": [],
+  "featured": false,
+  "verified": false,
+  "compatibility": {
+    "claude-code": ">=2.0.0",
+    "platforms": ["macOS", "Linux"]
+  }
+}

@@ -1,0 +1,46 @@
+# sequential-4-step.yaml — research → plan → execute → review chain.
+#
+# Four sequential steps. Each step's SUMMARY.md must not contain "FAIL" or
+# the chain halts. Models the common four-stage agentic workflow pattern.
+#
+# Run with:
+#     atlas-runner chain examples/chain-spec/sequential-4-step.yaml
+#
+# Override max-turns per step via `max_turns:`. Override the global default
+# at the top of the file with `default_max_turns:`.
+#
+# Spec dialect reference: docs/chain-spec.md
+
+version: 1
+name: research-plan-execute-review
+description: Four-step sequential chain with file-does-not-match gates between every step.
+default_max_turns: 250
+
+steps:
+  - name: research
+    prompt_file: ./.prompts/001-research/001-research.md
+    max_turns: 120
+    gate:
+      type: file_does_not_match
+      path: ./.prompts/001-research/SUMMARY.md
+      pattern: "FAIL"
+
+  - name: plan
+    prompt_file: ./.prompts/002-plan/002-plan.md
+    max_turns: 180
+    gate:
+      type: file_does_not_match
+      path: ./.prompts/002-plan/SUMMARY.md
+      pattern: "FAIL"
+
+  - name: execute
+    prompt_file: ./.prompts/003-execute/003-execute.md
+    max_turns: 500
+    gate:
+      type: file_does_not_match
+      path: ./.prompts/003-execute/SUMMARY.md
+      pattern: "FAIL"
+
+  - name: review
+    prompt_file: ./.prompts/004-review/004-review.md
+    max_turns: 90
